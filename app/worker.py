@@ -7,7 +7,7 @@ from typing import Optional
 import cv2
 from PyQt5 import QtCore, QtGui
 
-from .controller import SortingController
+from .controller import SortingController, SystemState
 from .detectors import Detection, YoloDetector
 from .frame_sources import FrameSource, create_frame_source
 from .protocol import WASTE_NAMES, WasteType
@@ -40,6 +40,10 @@ class SortingWorker(QtCore.QThread):
     log_message = QtCore.pyqtSignal(str)
     connection_changed = QtCore.pyqtSignal(bool)
     fps_changed = QtCore.pyqtSignal(float)
+    progress_changed = QtCore.pyqtSignal(int, int)
+    source_details_changed = QtCore.pyqtSignal(str, str)
+    camera_status_changed = QtCore.pyqtSignal(str)
+    processing_changed = QtCore.pyqtSignal(bool)
 
     def __init__(
         self,
@@ -70,18 +74,15 @@ class SortingWorker(QtCore.QThread):
         self._reset_requested = False
         self._restart_requested = False
         self._source_change = None
+        self._seek_requested = None
         self._controller = None  # type: Optional[SortingController]
         self._source = None  # type: Optional[FrameSource]
         self._detector = None  # type: Optional[YoloDetector]
         self._at_video_end = False
+        self._camera_status = "摄像头关闭"
 
     def prepare_model(self) -> None:
-        """Load PyTorch/YOLO before QThread starts.
-
-        On Windows, importing PyTorch for the first time inside a newly-created
-        QThread can stall Qt window creation.  Loading once on the GUI thread is
-        deterministic; all subsequent inference still runs in this worker.
-        """
+        """在工作线程加载模型，避免阻塞界面。"""
         if self._detector is not None:
             return
         self.model_changed.emit("正在加载 {} …".format(self.weights))
@@ -96,10 +97,43 @@ class SortingWorker(QtCore.QThread):
             if self._at_video_end:
                 self._restart_requested = True
         self._running_event.set()
+        self.processing_changed.emit(True)
 
     def pause_processing(self) -> None:
         self._running_event.clear()
+        self.processing_changed.emit(False)
+        self.detection_changed.emit(None)
         self.state_changed.emit("已暂停")
+
+    def _set_camera_status(self, value: str) -> None:
+        if value != self._camera_status:
+            self._camera_status = value
+            self.camera_status_changed.emit(value)
+
+    def _publish_source(self) -> None:
+        if self._source is None:
+            return
+        self.source_changed.emit(self._source.display_name)
+        self.source_details_changed.emit(self._source.kind, self._source.display_name)
+        if self._source.kind == "camera":
+            self._set_camera_status("{}已打开".format(self._source.display_name))
+        else:
+            self._set_camera_status("摄像头关闭")
+
+    def request_seek(self, frame_index: int) -> None:
+        with self._settings_lock:
+            self._seek_requested = frame_index
+
+    def request_restart(self) -> None:
+        with self._settings_lock:
+            self._restart_requested = True
+
+    def _emit_progress(self) -> None:
+        source = self._source
+        if source is not None and source.kind == "video":
+            self.progress_changed.emit(source.current_frame, source.frame_count)
+        else:
+            self.progress_changed.emit(0, 0)
 
     def request_reset(self) -> None:
         with self._settings_lock:
@@ -111,7 +145,6 @@ class SortingWorker(QtCore.QThread):
 
     def stop(self) -> None:
         self._stop_event.set()
-        self._running_event.set()
 
     def _event(self, name: str, data: dict) -> None:
         if name == "state":
@@ -133,9 +166,14 @@ class SortingWorker(QtCore.QThread):
             self._restart_requested = False
             source_change = self._source_change
             self._source_change = None
+            seek_requested = self._seek_requested
+            self._seek_requested = None
 
         if reset_requested and self._controller is not None:
-            self._controller.reset()
+            if self._controller.state in (SystemState.WAIT_ACK, SystemState.EXECUTING, SystemState.COMPRESSING):
+                self.log_message.emit("动作进行中，暂不能重置统计")
+            else:
+                self._controller.reset()
         if source_change is not None:
             try:
                 new_source = create_frame_source(*source_change)
@@ -146,13 +184,32 @@ class SortingWorker(QtCore.QThread):
                 if old_source is not None:
                     old_source.release()
                 self._at_video_end = False
-                self.source_changed.emit(new_source.display_name)
+                self.source_kind, self.source_value = source_change
+                if new_source.kind == "camera":
+                    # 每次打开摄像头先进入纯预览，必须点击开始才能识别。
+                    self.pause_processing()
+                    self.state_changed.emit("摄像头预览中 · 未识别")
+                self._controller.reset_detection()
+                self._emit_progress()
+                self._publish_source()
                 self.detection_changed.emit(None)
                 self.log_message.emit("图像源已切换：{}".format(new_source.display_name))
         if restart_requested and self._source is not None:
             if self._source.restart():
                 self._at_video_end = False
+                self._controller.reset_detection()
+                self._emit_progress()
                 self.log_message.emit("视频已从头开始")
+            else:
+                self.log_message.emit("当前输入无法重新播放")
+        if seek_requested is not None and self._source is not None:
+            if self._source.kind == "video" and self._source.seek_frame(seek_requested):
+                self._at_video_end = False
+                self._controller.reset_detection()
+                self._emit_progress()
+                self.log_message.emit("已跳转到第 {} 帧".format(seek_requested))
+            else:
+                self.log_message.emit("跳转失败：帧号超出范围或当前输入不是视频")
 
     @staticmethod
     def _to_qimage(frame) -> QtGui.QImage:
@@ -205,7 +262,8 @@ class SortingWorker(QtCore.QThread):
             self.log_message.emit("YOLO 权重加载成功：{} ({})".format(self.weights, detector.device))
 
             self._source = create_frame_source(self.source_kind, self.source_value)
-            self.source_changed.emit(self._source.display_name)
+            self._publish_source()
+            self._emit_progress()
             self.log_message.emit("图像源已打开：{}".format(self._source.display_name))
 
             while not self._stop_event.is_set():
@@ -225,11 +283,19 @@ class SortingWorker(QtCore.QThread):
                 self._apply_requests()
                 self._controller.poll()
 
-                if not self._running_event.is_set():
+                if not self._running_event.is_set() and (self._source is None or self._source.kind != "camera"):
                     self.msleep(40)
                     continue
 
-                ok, frame = self._source.read() if self._source is not None else (False, None)
+                try:
+                    ok, frame = self._source.read() if self._source is not None else (False, None)
+                except RuntimeError as exc:
+                    self._running_event.clear()
+                    self.source_finished.emit()
+                    self.log_message.emit(str(exc))
+                    self.state_changed.emit("视频解码失败，请重新导入")
+                    continue
+                self._emit_progress()
                 if not ok or frame is None:
                     if self._source is not None and self._source.kind == "video":
                         self._at_video_end = True
@@ -239,22 +305,15 @@ class SortingWorker(QtCore.QThread):
                         self.state_changed.emit("视频播放完成")
                         self.log_message.emit("视频播放完成，再次开始可从头播放")
                     else:
+                        self._set_camera_status("{}读取失败".format(self._source.display_name))
                         self.log_message.emit("摄像头读取失败")
                         self.msleep(200)
                     continue
 
                 started = time.monotonic()
-                detections = detector.detect(frame)
-                best = detections[0] if detections else None
-                self.detection_changed.emit(best)
-
-                # Communication is not faked: only a connected lower controller
-                # receives stable YOLO results and confirms completed actions.
-                if transport.connected:
-                    self._controller.process_detection(best)
-
-                self._draw_detections(frame, detections)
-                self.frame_ready.emit(self._to_qimage(frame))
+                if self._source.kind == "camera":
+                    self._set_camera_status("{}已打开".format(self._source.display_name))
+                self._process_frame(frame, detector, transport)
 
                 completed = time.monotonic()
                 frame_times.append(completed)
@@ -273,5 +332,17 @@ class SortingWorker(QtCore.QThread):
         finally:
             if self._source is not None:
                 self._source.release()
+            self._set_camera_status("摄像头关闭")
             transport.close()
             self.connection_changed.emit(False)
+
+    def _process_frame(self, frame, detector, transport) -> None:
+        """预览始终显示原始帧；只有显式启动识别后才推理和投放。"""
+        if self._running_event.is_set() and not self._stop_event.is_set():
+            detections = detector.detect(frame)
+            best = detections[0] if detections else None
+            self.detection_changed.emit(best)
+            if transport.connected:
+                self._controller.process_detection(best)
+            self._draw_detections(frame, detections)
+        self.frame_ready.emit(self._to_qimage(frame))

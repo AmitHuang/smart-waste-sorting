@@ -1,4 +1,4 @@
-"""YOLO 适配器骨架。模型加载代码已给出，推理结果转换由学员完成。"""
+"""YOLO 模型加载、推理与四类垃圾结果适配。"""
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -73,14 +73,34 @@ class YoloDetector(Detector):
 
         self.confidence = confidence
         model_names = getattr(self.model, "names", {})
-        unknown = sorted(set(model_names.values()) - set(self.DEFAULT_CLASS_MAP))
+        names = model_names.values() if isinstance(model_names, dict) else model_names
+        unknown = sorted(set(names) - set(self.DEFAULT_CLASS_MAP))
         if unknown:
             raise ValueError("权重中存在未配置类别：{}".format(", ".join(unknown)))
 
     def detect(self, frame: np.ndarray) -> List[Detection]:
-        """TODO 3：调用 ``model.predict`` 并转换 boxes、类别和置信度。
-
-        返回结果应按置信度从高到低排列。可使用测试中的 FakeYolo 学习接口，
-        无需为了完成本方法反复加载真实权重。
-        """
-        return []
+        """调用真实模型，将有效检测按置信度降序返回。"""
+        if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+            raise ValueError("推理输入必须是非空图像")
+        detections = []
+        results = self.model.predict(source=frame, conf=self.confidence,
+                                     device=self.device, verbose=False)
+        for result in results:
+            if result.boxes is None:
+                continue
+            for box in result.boxes:
+                confidence = float(box.conf.item())
+                if not np.isfinite(confidence) or confidence < self.confidence:
+                    continue
+                index = int(box.cls.item())
+                try:
+                    name = result.names[index]
+                    waste_type = self.DEFAULT_CLASS_MAP[name]
+                except (KeyError, IndexError) as exc:
+                    raise ValueError("推理结果存在未配置类别：{}".format(index)) from exc
+                coordinates = box.xyxy[0].cpu().numpy().reshape(-1)
+                if len(coordinates) != 4 or not np.isfinite(coordinates).all():
+                    continue
+                detections.append(Detection(waste_type, name, confidence,
+                                            tuple(int(value) for value in coordinates)))
+        return sorted(detections, key=lambda detection: detection.confidence, reverse=True)

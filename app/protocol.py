@@ -1,8 +1,4 @@
-"""上位机通信协议骨架。
-
-帧格式请阅读仓库根目录的 ``PROTOCOL.md``。本文件中的两个 TODO 是通信
-模块的核心考核点：封包和流式拆包。请勿假设一次 ``recv`` 恰好得到一帧。
-"""
+"""二进制封包与增量流式拆包，帧格式见 PROTOCOL.md。"""
 
 from dataclasses import dataclass
 from enum import IntEnum
@@ -44,11 +40,13 @@ class Packet:
     payload: bytes = b""
 
     def encode(self) -> bytes:
-        """TODO 1：按协议生成完整二进制帧。
-
-        需要完成长度检查、LENGTH 字段和 CHECKSUM 计算。
-        """
-        raise NotImplementedError("请完成 Packet.encode")
+        """按协议编码，长度包括命令但不包括帧头和校验和。"""
+        payload = bytes(self.payload)
+        length = len(payload) + 1
+        if not 1 <= length <= MAX_BODY_LENGTH:
+            raise ValueError("命令与载荷长度必须在 1～64 字节之间")
+        body = bytes((length, int(self.command))) + payload
+        return HEADER + body + bytes((sum(body) & 0xFF,))
 
 
 class StreamParser:
@@ -63,5 +61,34 @@ class StreamParser:
         self.error_count = 0
 
     def feed(self, data: bytes) -> List[Packet]:
-        """TODO 2：支持半包、粘包、噪声和错误校验后的重新同步。"""
-        raise NotImplementedError("请完成 StreamParser.feed")
+        """增量拆包；坏帧逐字节重新同步，保留未完成的帧。"""
+        self._buffer.extend(data)
+        packets = []
+        while self._buffer:
+            start = self._buffer.find(HEADER)
+            if start < 0:
+                self._buffer[:] = b"\xAA" if self._buffer[-1] == 0xAA else b""
+                break
+            del self._buffer[:start]
+            if len(self._buffer) < 3:
+                break
+            length = self._buffer[2]
+            if not 1 <= length <= MAX_BODY_LENGTH:
+                self.error_count += 1
+                del self._buffer[0]
+                continue
+            size = length + 4
+            if len(self._buffer) < size:
+                break
+            if sum(self._buffer[2:size - 1]) & 0xFF != self._buffer[size - 1]:
+                self.error_count += 1
+                del self._buffer[0]
+                continue
+            try:
+                command = Command(self._buffer[3])
+            except ValueError:
+                self.error_count += 1
+            else:
+                packets.append(Packet(command, bytes(self._buffer[4:size - 1])))
+            del self._buffer[:size]
+        return packets

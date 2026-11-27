@@ -37,6 +37,7 @@ class CameraFrameSource(FrameSource):
         self.display_name = "摄像头 {}".format(camera_index)
         self.cap = cv2.VideoCapture(camera_index)
         if not self.cap.isOpened():
+            self.cap.release()
             raise RuntimeError("无法打开摄像头：{}".format(camera_index))
         self.frame_count = 0
         self.source_fps = float(self.cap.get(cv2.CAP_PROP_FPS))

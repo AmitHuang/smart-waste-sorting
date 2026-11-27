@@ -136,17 +136,28 @@ class SerialTransport(Transport):
         except ImportError as exc:
             raise TransportError("缺少 pyserial，无法使用真实串口") from exc
         self._serial = serial.Serial(self.port, self.baudrate, timeout=self.timeout)
+        self._parser.reset()
 
     def send(self, packet: Packet) -> None:
         if not self.connected:
             raise TransportError("串口未连接")
-        self._serial.write(packet.encode())
+        try:
+            data = packet.encode()
+            if self._serial.write(data) != len(data):
+                raise TransportError("串口发送不完整")
+        except OSError as exc:
+            self.close()
+            raise TransportError(str(exc)) from exc
 
     def poll(self) -> List[Packet]:
         if not self.connected:
             return []
-        waiting = self._serial.in_waiting
-        data = self._serial.read(waiting or 1)
+        try:
+            waiting = self._serial.in_waiting
+            data = self._serial.read(waiting or 1)
+        except OSError as exc:
+            self.close()
+            raise TransportError(str(exc)) from exc
         return self._parser.feed(data)
 
     def close(self) -> None:

@@ -6,3 +6,9 @@ __pycache__
 .venv
 venv
 grader
+build
+dist
+_internal
+*.exe
+*.spec
+logs

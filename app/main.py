@@ -57,7 +57,7 @@ def main() -> None:
         baudrate=args.baudrate,
     )
     window = MainWindow(worker, auto_start=args.auto_start)
-    window.show()
+    window.showMaximized()
     sys.exit(app.exec_())
 
 

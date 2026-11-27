@@ -1,4 +1,4 @@
-"""与 UI 无关的分拣状态机骨架。"""
+"""与 UI 无关的分拣状态机。"""
 
 import time
 from enum import Enum
@@ -84,8 +84,30 @@ class SortingController:
         return {WASTE_NAMES[key]: value for key, value in self.bin_full.items()}
 
     def process_detection(self, detection: Optional[Detection]) -> None:
-        """TODO 4：完成稳定帧判定、冷却消抖和分类指令触发。"""
-        return
+        """同一类别连续稳定；完成后必须连续空帧才能再次触发。"""
+        if self.state == SystemState.COOLDOWN:
+            self._missing_frames = self._missing_frames + 1 if detection is None else 0
+            if self._missing_frames >= self.stable_frames:
+                self.reset_detection()
+                self._set_state(SystemState.IDLE)
+            return
+        if self.state != SystemState.IDLE:
+            return
+        if detection is None:
+            self.reset_detection()
+            return
+        if detection.waste_type != self._candidate:
+            self._candidate = detection.waste_type
+            self._stable_count = 0
+        self._stable_count += 1
+        if self._stable_count >= self.stable_frames:
+            self._send_classification(detection.waste_type)
+
+    def reset_detection(self) -> None:
+        """输入切换或跳转时清除视觉历史，保留未完成的机械动作。"""
+        self._candidate = None
+        self._stable_count = 0
+        self._missing_frames = 0
 
     def _send_packet(self, packet: Packet, wait_for_reply: bool = True) -> None:
         try:
@@ -101,19 +123,84 @@ class SortingController:
             self._retry_count = 0
 
     def _send_classification(self, waste_type: WasteType) -> None:
-        """TODO 5：处理满载、序号，并发送 WASTE_RESULT。"""
-        return
+        """满载时阻止投放；新动作递增序号。"""
+        if self.bin_full[waste_type]:
+            self._emit("log", message="{}已满载，禁止投放".format(WASTE_NAMES[waste_type]))
+            self._set_state(SystemState.COOLDOWN)
+            return
+        self._sequence = (self._sequence + 1) & 0xFF
+        self._active_sequence = self._sequence
+        self.pending = waste_type
+        self._set_state(SystemState.WAIT_ACK)
+        self._send_packet(Packet(Command.WASTE_RESULT, bytes((self._sequence, waste_type))))
 
     def poll(self) -> None:
-        """TODO 6：轮询接收；超时后重发，超过次数进入 ERROR。"""
-        for packet in self.transport.poll():
+        """处理接收，并对确认和执行完成使用有界超时重试。"""
+        try:
+            packets = self.transport.poll()
+        except TransportError as exc:
+            self._set_state(SystemState.ERROR)
+            self._emit("log", message="接收失败：{}".format(exc))
+            return
+        for packet in packets:
             self._emit("rx", packet=packet.encode().hex(" ").upper())
             self.handle_packet(packet)
+        if self.state not in (SystemState.WAIT_ACK, SystemState.EXECUTING, SystemState.COMPRESSING):
+            return
+        if self._last_packet is not None and self.clock() >= self._deadline:
+            if self._retry_count >= self.max_retries:
+                self._set_state(SystemState.ERROR)
+                self._emit("log", message="下位机响应超时，重试次数已用尽，请检查连接后重置")
+                return
+            self._retry_count += 1
+            self._deadline = self.clock() + self.ack_timeout
+            self._emit("log", message="超时重发，序号 {}，第 {} 次".format(
+                self._active_sequence, self._retry_count))
+            self._send_packet(self._last_packet, wait_for_reply=False)
 
     def handle_packet(self, packet: Packet) -> None:
-        """TODO 7：处理 ACK、ACTION_DONE、BIN_FULL 和 ERROR。"""
-        return
+        """只有当前动作的完成消息能计数；重复和过期消息不生效。"""
+        if packet.command == Command.BIN_FULL:
+            if len(packet.payload) == 1:
+                try:
+                    waste_type = WasteType(packet.payload[0])
+                except ValueError:
+                    return
+                self.bin_full[waste_type] = True
+                self._emit("bins", values=self.named_bins())
+            return
+        if packet.command == Command.ERROR:
+            self._set_state(SystemState.ERROR)
+            self._emit("log", message="下位机错误：" + packet.payload.decode("utf-8", errors="replace"))
+            return
+        if (self._last_packet is None or self._active_sequence is None
+                or self.state not in (SystemState.WAIT_ACK, SystemState.EXECUTING, SystemState.COMPRESSING)):
+            return
+        if packet.command == Command.ACK:
+            if packet.payload != bytes((self._last_packet.command, self._active_sequence)):
+                return
+            if self.state == SystemState.WAIT_ACK:
+                self._deadline = self.clock() + self.ack_timeout
+                self._set_state(SystemState.EXECUTING)
+        elif packet.command == Command.ACTION_DONE:
+            if packet.payload != bytes((self._active_sequence,)):
+                return
+            if self._last_packet.command == Command.WASTE_RESULT and self.pending is not None:
+                self.counts[self.pending] += 1
+                self._emit("counts", values=self.named_counts())
+            self.pending = None
+            self._last_packet = None
+            self._active_sequence = None
+            self.reset_detection()
+            self._set_state(SystemState.COOLDOWN)
+            self._maybe_compress()
 
     def _maybe_compress(self) -> None:
         """加分项：达到阈值后发送一次 START_COMPRESS。"""
-        return
+        if (self.compress_after > 0 and not self._compress_sent
+                and sum(self.counts.values()) >= self.compress_after):
+            self._compress_sent = True
+            self._sequence = (self._sequence + 1) & 0xFF
+            self._active_sequence = self._sequence
+            self._set_state(SystemState.COMPRESSING)
+            self._send_packet(Packet(Command.START_COMPRESS, bytes((self._sequence,))))
