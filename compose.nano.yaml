@@ -6,6 +6,7 @@ services:
     runtime: nvidia
     ipc: host
     environment:
+      CAMERA_BRIDGE_URL: ""
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
     # Add a /dev/video0 device mapping only when a camera is present.

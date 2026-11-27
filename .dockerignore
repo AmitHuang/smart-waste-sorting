@@ -12,3 +12,4 @@ _internal
 *.exe
 *.spec
 logs
+.camera-bridge

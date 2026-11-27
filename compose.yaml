@@ -22,6 +22,10 @@ services:
       SOURCE: video
       SOURCE_VALUE: assets/assessment_demo.mp4
       YOLO_WEIGHTS: Predict/best.pt
+      CAMERA_BRIDGE_URL: http://host.docker.internal:8765
+      CAMERA_BRIDGE_TOKEN_FILE: /run/camera-bridge/token
+    volumes:
+      - ./.camera-bridge:/run/camera-bridge:ro
     depends_on:
       lower-sim:
         condition: service_healthy

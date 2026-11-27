@@ -16,6 +16,7 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         self.worker = worker
         self._processing = False
+        self._last_image = None
         self.count_labels = {}  # type: Dict[str, QtWidgets.QLabel]
         self.bin_labels = {}  # type: Dict[str, QtWidgets.QLabel]
         self._build_ui()
@@ -53,7 +54,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(central)
         root = QtWidgets.QVBoxLayout(central)
         root.setContentsMargins(24, 20, 24, 18)
-        root.setSpacing(14)
+        root.setSpacing(10)
 
         header = QtWidgets.QHBoxLayout()
         header.setSpacing(14)
@@ -114,21 +115,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self.camera_label = self._label("导入视频或打开摄像头，开始你的第一次分拣")
         self.camera_label.setObjectName("cameraViewport")
         self.camera_label.setAlignment(QtCore.Qt.AlignCenter)
-        self.camera_label.setMinimumSize(320, 220)
+        self.camera_label.setMinimumSize(320, 180)
         self.camera_label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
         vision_layout.addWidget(self.camera_label, 1)
-        hint = self._label("摄像头打开即预览  ·  点击开始识别后进行检测与分拣")
+        hint = self._label("摄像头打开即预览  ·  点击开始后进行检测与分拣")
         hint.setObjectName("viewportHint")
         vision_layout.addWidget(hint)
         splitter.addWidget(self.vision_group)
 
         information = QtWidgets.QWidget()
-        information.setMinimumWidth(310)
+        information.setMinimumWidth(230)
         info_layout = QtWidgets.QVBoxLayout(information)
         info_layout.setContentsMargins(0, 0, 0, 0)
         info_layout.setSpacing(12)
         result_group = QtWidgets.QGroupBox("识别结果")
-        result_group.setMinimumHeight(130)
+        result_group.setMinimumHeight(155)
         result_layout = QtWidgets.QGridLayout(result_group)
         result_layout.setVerticalSpacing(5)
         self.waste_label = self._label("等待识别")
@@ -137,13 +138,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.confidence_label = self._label("—")
         self.confidence_label.setObjectName("confidenceValue")
         self.confidence_label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-        result_layout.addWidget(self.waste_label, 0, 0)
-        result_layout.addWidget(self.class_label, 1, 0)
-        result_layout.addWidget(self.confidence_label, 0, 1, 2, 1)
-        result_layout.addWidget(self._label("模型类别", "muted"), 2, 0)
+        result_layout.addWidget(self.waste_label, 0, 0, 1, 2)
+        result_layout.addWidget(self.class_label, 1, 0, 1, 2)
+        result_layout.addWidget(self.confidence_label, 2, 1)
         confidence_caption = self._label("置信度", "muted")
-        confidence_caption.setAlignment(QtCore.Qt.AlignRight)
-        result_layout.addWidget(confidence_caption, 2, 1)
+        result_layout.addWidget(confidence_caption, 2, 0)
         info_layout.addWidget(result_group)
 
         stats_group = QtWidgets.QGroupBox("分类统计")
@@ -174,25 +173,40 @@ class MainWindow(QtWidgets.QMainWindow):
         info_layout.addWidget(stats_group)
 
         communication_group = QtWidgets.QGroupBox("通信记录  /  TX · RX")
-        communication_group.setMinimumHeight(150)
+        communication_group.setMinimumHeight(190)
         communication_layout = QtWidgets.QVBoxLayout(communication_group)
+        log_actions = QtWidgets.QHBoxLayout()
+        log_actions.addStretch(1)
+        self.clear_log_button = QtWidgets.QPushButton("清空日志")
+        self.clear_log_button.setObjectName("clearLogButton")
+        self.clear_log_button.setToolTip("清空当前界面中的日志记录")
+        log_actions.addWidget(self.clear_log_button)
+        communication_layout.addLayout(log_actions)
         self.log_browser = QtWidgets.QPlainTextEdit()
         self.log_browser.setReadOnly(True)
-        self.log_browser.setMaximumBlockCount(500)
-        self.log_browser.setMinimumHeight(65)
+        self.log_browser.setMaximumBlockCount(1000)
+        self.log_browser.setLineWrapMode(QtWidgets.QPlainTextEdit.WidgetWidth)
+        self.log_browser.setMinimumHeight(125)
         communication_layout.addWidget(self.log_browser)
-        info_layout.addWidget(communication_group, 1)
         details_scroll = QtWidgets.QScrollArea()
         details_scroll.setObjectName("detailScroll")
         details_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         details_scroll.setWidgetResizable(True)
         details_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-        details_scroll.setMinimumWidth(332)
+        details_scroll.setMinimumWidth(245)
         details_scroll.setWidget(information)
-        splitter.addWidget(details_scroll)
-        splitter.setStretchFactor(0, 7)
-        splitter.setStretchFactor(1, 3)
-        splitter.setSizes([880, 380])
+        communication_group.setMinimumWidth(300)
+        right_columns = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        right_columns.setChildrenCollapsible(False)
+        right_columns.addWidget(details_scroll)
+        right_columns.addWidget(communication_group)
+        right_columns.setSizes([245, 325])
+        right_columns.setStretchFactor(0, 0)
+        right_columns.setStretchFactor(1, 1)
+        splitter.addWidget(right_columns)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([800, 570])
         root.addWidget(splitter, 1)
 
         progress_layout = QtWidgets.QHBoxLayout()
@@ -216,8 +230,9 @@ class MainWindow(QtWidgets.QMainWindow):
         controls_layout.setSpacing(10)
         self.video_button = QtWidgets.QPushButton("导入视频")
         self.camera_button = QtWidgets.QPushButton("打开摄像头")
-        self.start_button = QtWidgets.QPushButton("开始识别")
+        self.start_button = QtWidgets.QPushButton("开始")
         self.start_button.setObjectName("primaryButton")
+        self.start_button.setToolTip("开始播放视频或开始摄像头识别；摄像头预览不受暂停影响")
         self.reset_button = QtWidgets.QPushButton("重置统计")
         self.quit_button = QtWidgets.QPushButton("退出")
         self.quit_button.setObjectName("quietButton")
@@ -232,6 +247,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._tone(self.connection_label, "muted")
 
     def _connect_signals(self) -> None:
+        self.clear_log_button.clicked.connect(self.log_browser.clear)
         self.progress_slider.sliderReleased.connect(
             lambda: self.worker.request_seek(self.progress_slider.value()))
         self.restart_button.clicked.connect(self.restart_video)
@@ -243,6 +259,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.reset_button.clicked.connect(self.worker.request_reset)
         self.quit_button.clicked.connect(self.close)
         self.worker.frame_ready.connect(self.update_frame)
+        self.worker.preview_error.connect(self.show_preview_error)
         self.worker.state_changed.connect(self.state_label.setText)
         self.worker.counts_changed.connect(self.update_counts)
         self.worker.bins_changed.connect(self.update_bins)
@@ -279,12 +296,14 @@ class MainWindow(QtWidgets.QMainWindow):
     def update_source_details(self, kind: str, name: str) -> None:
         title = "{}的画面".format(name) if kind == "camera" else "视频画面 · {}".format(Path(name).name)
         self.vision_group.setTitle(title)
+        self._last_image = None
         self.camera_label.clear()
-        self.camera_label.setText("正在读取摄像头画面…" if kind == "camera" else "点击“开始识别”播放视频")
+        self.camera_label.setText("正在读取摄像头画面…" if kind == "camera" else "点击“开始”播放视频")
 
     def update_processing_status(self, enabled: bool) -> None:
         self._processing = enabled
-        self.start_button.setText("暂停识别" if enabled else "开始识别")
+        self.start_button.setText("暂停" if enabled else "开始")
+        self.start_button.setToolTip("暂停视频/识别；摄像头保持预览" if enabled else "开始播放视频或开始摄像头识别")
 
     def restart_video(self) -> None:
         self.worker.request_restart()
@@ -307,24 +326,31 @@ class MainWindow(QtWidgets.QMainWindow):
         self._processing = enabled
         if enabled:
             self.worker.start_processing()
-            self.start_button.setText("暂停识别")
+            self.start_button.setText("暂停")
         else:
             self.worker.pause_processing()
-            self.start_button.setText("开始识别")
+            self.start_button.setText("开始")
 
     @QtCore.pyqtSlot()
     def toggle_processing(self) -> None:
         self._set_processing(not self._processing)
-        self.append_log("视觉识别已{}".format("启动" if self._processing else "暂停"))
+        self.append_log("已{}：{}".format("开始" if self._processing else "暂停", "播放视频/执行识别" if self._processing else "停止播放/识别，摄像头保持预览"))
 
     @QtCore.pyqtSlot()
     def on_source_finished(self) -> None:
         self._processing = False
-        self.start_button.setText("重新播放")
+        self.start_button.setText("开始")
+        self.start_button.setToolTip("视频已结束，点击开始可从头播放")
 
     @QtCore.pyqtSlot(QtGui.QImage)
     def update_frame(self, image: QtGui.QImage) -> None:
-        pixmap = QtGui.QPixmap.fromImage(image)
+        self._last_image = image
+        self._render_frame()
+
+    def _render_frame(self) -> None:
+        if self._last_image is None:
+            return
+        pixmap = QtGui.QPixmap.fromImage(self._last_image)
         self.camera_label.setPixmap(
             pixmap.scaled(
                 self.camera_label.size(),
@@ -332,6 +358,15 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtCore.Qt.SmoothTransformation,
             )
         )
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        QtCore.QTimer.singleShot(0, self._render_frame)
+
+    def show_preview_error(self, message: str) -> None:
+        self._last_image = None
+        self.camera_label.clear()
+        self.camera_label.setText(message)
 
     @QtCore.pyqtSlot(object)
     def update_detection(self, detection: Detection) -> None:

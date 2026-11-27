@@ -44,7 +44,7 @@ def stylesheet():
     QLabel#viewportHint { color: %(muted)s; font-size: 11px; }
     QFrame#wasteCard { border: none; border-radius: 9px; }
     QLabel[role="count"] { font-family: 'Segoe UI'; font-size: 29px; font-weight: bold; }
-    QPlainTextEdit { background: %(canvas)s; border: 1px solid %(line)s; border-radius: 8px; padding: 9px; font-family: Consolas; font-size: 11px; selection-background-color: %(primary_soft)s; }
+    QPlainTextEdit { background: %(canvas)s; border: 1px solid %(line)s; border-radius: 8px; padding: 7px; font-family: Consolas; font-size: 10px; selection-background-color: %(primary_soft)s; }
     QPushButton { background: %(surface)s; border: 1px solid %(line)s; border-radius: 8px; min-height: 38px; min-width: 78px; padding: 0 15px; font-weight: bold; }
     QPushButton:hover { background: %(primary_soft)s; border-color: %(primary)s; }
     QPushButton:pressed { background: %(line)s; }
@@ -55,11 +55,12 @@ def stylesheet():
     QPushButton#primaryButton:disabled { background: %(line)s; color: %(muted)s; border-color: %(line)s; }
     QPushButton#quietButton { border-color: transparent; background: transparent; color: %(muted)s; }
     QPushButton#quietButton:hover { background: %(danger_soft)s; color: %(danger)s; }
+    QPushButton#clearLogButton { min-height: 24px; min-width: 60px; padding: 0 10px; font-size: 11px; }
     QSlider::groove:horizontal { border: none; height: 5px; border-radius: 2px; background: %(line)s; }
     QSlider::sub-page:horizontal { background: %(primary)s; border-radius: 2px; }
     QSlider::handle:horizontal { background: %(surface)s; border: 2px solid %(primary)s; width: 12px; margin: -5px 0; border-radius: 8px; }
     QSlider:disabled::sub-page:horizontal { background: %(line)s; }
-    QSplitter::handle { background: transparent; width: 12px; }
+    QSplitter::handle { background: transparent; width: 12px; height: 10px; }
     QScrollArea#detailScroll { background: transparent; border: none; }
     QScrollBar:vertical { background: %(canvas)s; width: 7px; margin: 0; }
     QScrollBar::handle:vertical { background: %(line)s; min-height: 24px; border-radius: 3px; }

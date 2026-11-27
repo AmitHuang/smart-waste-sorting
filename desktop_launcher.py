@@ -12,11 +12,16 @@ def main():
     os.chdir(str(root))
     log_dir = root / 'logs'
     log_dir.mkdir(exist_ok=True)
-    log = (log_dir / 'desktop.log').open('a', encoding='utf-8', buffering=1)
+    log_name = 'camera-bridge.log' if '--camera-bridge' in sys.argv else 'desktop.log'
+    log = (log_dir / log_name).open('a', encoding='utf-8', buffering=1)
     sys.stdout = log
     sys.stderr = log
     self_test = '--self-test' in sys.argv
     try:
+        if '--camera-bridge' in sys.argv:
+            from app.camera_bridge import serve
+            serve(root)
+            return 0
         if self_test:
             os.environ['QT_QPA_PLATFORM'] = 'offscreen'
             import verify_runtime

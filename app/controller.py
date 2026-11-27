@@ -116,7 +116,9 @@ class SortingController:
             self._set_state(SystemState.ERROR)
             self._emit("log", message="发送失败：{}".format(exc))
             return
-        self._emit("tx", packet=packet.encode().hex(" ").upper())
+        self._emit("tx", packet=packet.encode().hex(" ").upper(),
+                   command=packet.command.name, payload=packet.payload.hex(" "),
+                   retry=not wait_for_reply)
         if wait_for_reply:
             self._last_packet = packet
             self._deadline = self.clock() + self.ack_timeout
@@ -143,7 +145,8 @@ class SortingController:
             self._emit("log", message="接收失败：{}".format(exc))
             return
         for packet in packets:
-            self._emit("rx", packet=packet.encode().hex(" ").upper())
+            self._emit("rx", packet=packet.encode().hex(" ").upper(),
+                       command=packet.command.name, payload=packet.payload.hex(" "))
             self.handle_packet(packet)
         if self.state not in (SystemState.WAIT_ACK, SystemState.EXECUTING, SystemState.COMPRESSING):
             return
@@ -175,19 +178,28 @@ class SortingController:
             return
         if (self._last_packet is None or self._active_sequence is None
                 or self.state not in (SystemState.WAIT_ACK, SystemState.EXECUTING, SystemState.COMPRESSING)):
+            if packet.command in (Command.ACK, Command.ACTION_DONE):
+                self._emit("log", message="IGNORED {} | 当前没有匹配的待处理动作，计数不变".format(packet.command.name))
             return
         if packet.command == Command.ACK:
             if packet.payload != bytes((self._last_packet.command, self._active_sequence)):
+                self._emit("log", message="IGNORED ACK | 命令或序号不匹配，计数不变")
                 return
             if self.state == SystemState.WAIT_ACK:
                 self._deadline = self.clock() + self.ack_timeout
                 self._set_state(SystemState.EXECUTING)
+                self._emit("log", message="ACK accepted | SEQ=0x{:02X} | 等待动作完成，计数不变".format(self._active_sequence))
         elif packet.command == Command.ACTION_DONE:
             if packet.payload != bytes((self._active_sequence,)):
+                self._emit("log", message="IGNORED ACTION_DONE | 序号或载荷不匹配，计数不变")
                 return
             if self._last_packet.command == Command.WASTE_RESULT and self.pending is not None:
                 self.counts[self.pending] += 1
+                self._emit("log", message="ACTION_DONE accepted | SEQ=0x{:02X} | {} COUNT={} (+1)".format(
+                    self._active_sequence, WASTE_NAMES[self.pending], self.counts[self.pending]))
                 self._emit("counts", values=self.named_counts())
+            elif self._last_packet.command == Command.START_COMPRESS:
+                self._emit("log", message="ACTION_DONE accepted | SEQ=0x{:02X} | 压缩完成，不增加分类计数".format(self._active_sequence))
             self.pending = None
             self._last_packet = None
             self._active_sequence = None

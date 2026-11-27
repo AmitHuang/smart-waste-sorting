@@ -9,8 +9,8 @@ from PyQt5 import QtCore, QtGui
 
 from .controller import SortingController, SystemState
 from .detectors import Detection, YoloDetector
-from .frame_sources import FrameSource, create_frame_source
-from .protocol import WASTE_NAMES, WasteType
+from .frame_sources import BridgeConnectionError, FrameSource, create_frame_source
+from .protocol import Command, WASTE_NAMES, WasteType
 from .transport import SerialTransport, TcpTransport
 
 
@@ -44,6 +44,7 @@ class SortingWorker(QtCore.QThread):
     source_details_changed = QtCore.pyqtSignal(str, str)
     camera_status_changed = QtCore.pyqtSignal(str)
     processing_changed = QtCore.pyqtSignal(bool)
+    preview_error = QtCore.pyqtSignal(str)
 
     def __init__(
         self,
@@ -80,6 +81,7 @@ class SortingWorker(QtCore.QThread):
         self._detector = None  # type: Optional[YoloDetector]
         self._at_video_end = False
         self._camera_status = "摄像头关闭"
+        self._camera_reconnecting = False
 
     def prepare_model(self) -> None:
         """在工作线程加载模型，避免阻塞界面。"""
@@ -156,7 +158,37 @@ class SortingWorker(QtCore.QThread):
         elif name == "log":
             self.log_message.emit(data["message"])
         elif name in ("tx", "rx"):
-            self.log_message.emit("{}  {}".format(name.upper(), data["packet"]))
+            self.log_message.emit(self._format_packet_log(name, data))
+
+    @staticmethod
+    def _format_packet_log(direction: str, data: dict) -> str:
+        """报文事件来自真实发送/接收；接收通知与计数确认分开显示。"""
+        command = Command[data["command"]]
+        payload = bytes.fromhex(data.get("payload", ""))
+        parts = [direction.upper(), command.name]
+        if data.get("retry"):
+            parts.append("RETRY")
+        if command == Command.WASTE_RESULT and len(payload) == 2:
+            parts.append("SEQ=0x{:02X}".format(payload[0]))
+            waste_name = WASTE_NAMES.get(payload[1], "未知类别")
+            parts.extend((waste_name, "发送分类指令" if direction == "tx" else "收到分类指令"))
+        elif command == Command.ACK and len(payload) == 2:
+            try:
+                original = Command(payload[0]).name
+            except ValueError:
+                original = "0x{:02X}".format(payload[0])
+            parts.extend(("SEQ=0x{:02X}".format(payload[1]), "FOR=" + original, "下位机确认收到"))
+        elif command == Command.ACTION_DONE and len(payload) == 1:
+            parts.extend(("SEQ=0x{:02X}".format(payload[0]), "下位机动作完成通知"))
+        elif command == Command.BIN_FULL and len(payload) == 1:
+            parts.extend((WASTE_NAMES.get(payload[0], "未知类别"), "满载通知"))
+        elif command == Command.START_COMPRESS and len(payload) == 1:
+            parts.extend(("SEQ=0x{:02X}".format(payload[0]), "发送压缩指令"))
+        elif command == Command.ERROR:
+            parts.append(payload.decode("utf-8", errors="replace"))
+        elif command != Command.HEARTBEAT:
+            parts.append("INVALID_PAYLOAD")
+        return " | ".join(parts) + "\n    RAW " + data["packet"]
 
     def _apply_requests(self) -> None:
         with self._settings_lock:
@@ -176,14 +208,19 @@ class SortingWorker(QtCore.QThread):
                 self._controller.reset()
         if source_change is not None:
             try:
-                new_source = create_frame_source(*source_change)
+                if (self._source is not None and self._source.kind == "camera"
+                        and source_change == (self.source_kind, self.source_value)):
+                    new_source = self._source
+                else:
+                    new_source = create_frame_source(*source_change)
             except Exception as exc:
                 self.log_message.emit("切换图像源失败：{}".format(exc))
             else:
                 old_source, self._source = self._source, new_source
-                if old_source is not None:
+                if old_source is not None and old_source is not new_source:
                     old_source.release()
                 self._at_video_end = False
+                self._camera_reconnecting = False
                 self.source_kind, self.source_value = source_change
                 if new_source.kind == "camera":
                     # 每次打开摄像头先进入纯预览，必须点击开始才能识别。
@@ -289,11 +326,29 @@ class SortingWorker(QtCore.QThread):
 
                 try:
                     ok, frame = self._source.read() if self._source is not None else (False, None)
+                except BridgeConnectionError as exc:
+                    if not self._camera_reconnecting:
+                        self._camera_reconnecting = True
+                        self._controller.reset_detection()
+                        self.detection_changed.emit(None)
+                        self.log_message.emit("摄像头网络连接中断，正在自动重连：{}".format(exc))
+                        self.preview_error.emit("摄像头连接中断，正在自动重连…")
+                        self.state_changed.emit("摄像头自动重连中")
+                        self._set_camera_status("摄像头重连中")
+                    self._stop_event.wait(0.4)
+                    continue
                 except RuntimeError as exc:
                     self._running_event.clear()
                     self.source_finished.emit()
                     self.log_message.emit(str(exc))
-                    self.state_changed.emit("视频解码失败，请重新导入")
+                    if self._source is not None and self._source.kind == "camera":
+                        self._source.release()
+                        self._source = None
+                        self._set_camera_status("摄像头关闭")
+                        self.preview_error.emit("摄像头连接中断，请重新打开摄像头")
+                        self.state_changed.emit("摄像头连接中断")
+                    else:
+                        self.state_changed.emit("视频解码失败，请重新导入")
                     continue
                 self._emit_progress()
                 if not ok or frame is None:
@@ -303,7 +358,7 @@ class SortingWorker(QtCore.QThread):
                         self.detection_changed.emit(None)
                         self.source_finished.emit()
                         self.state_changed.emit("视频播放完成")
-                        self.log_message.emit("视频播放完成，再次开始可从头播放")
+                        self.log_message.emit("视频播放完成，点击“开始”可从头播放")
                     else:
                         self._set_camera_status("{}读取失败".format(self._source.display_name))
                         self.log_message.emit("摄像头读取失败")
@@ -312,6 +367,11 @@ class SortingWorker(QtCore.QThread):
 
                 started = time.monotonic()
                 if self._source.kind == "camera":
+                    if self._camera_reconnecting:
+                        self._camera_reconnecting = False
+                        self.log_message.emit("摄像头网络连接已恢复")
+                        self.state_changed.emit(self._controller.state.value if self._running_event.is_set()
+                                                else "摄像头预览中 · 未识别")
                     self._set_camera_status("{}已打开".format(self._source.display_name))
                 self._process_frame(frame, detector, transport)
 
